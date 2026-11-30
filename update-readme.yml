@@ -1,0 +1,59 @@
+# Rebuilds the "Drills" list in README.md whenever a drill .html file is added, changed or removed.
+# Each link points at the GitHub Pages copy of the file.
+name: Update README drill links
+
+on:
+  push:
+    branches: [main]
+    paths: ["**.html"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  update-readme:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Rebuild drill list
+        shell: python
+        run: |
+          import glob, html, os, re, urllib.parse
+
+          owner, repo = os.environ["GITHUB_REPOSITORY"].split("/")
+          base = f"https://{owner.lower()}.github.io/{repo}/"
+          START, END = "<!-- drills:start -->", "<!-- drills:end -->"
+
+          def title_of(path):
+              with open(path, encoding="utf-8", errors="ignore") as f:
+                  m = re.search(r"<title>(.*?)</title>", f.read(), re.S | re.I)
+              t = html.unescape(m.group(1)).strip() if m else ""
+              return t or os.path.splitext(os.path.basename(path))[0].replace("_", " ")
+
+          def week(t):
+              m = re.search(r"week\s*(\d+)", t, re.I)
+              return int(m.group(1)) if m else 999
+
+          files = sorted(glob.glob("*.html"), key=lambda p: (week(title_of(p)), title_of(p).lower()))
+          lines = [f"- [{title_of(p)}]({base}{urllib.parse.quote(p)})" for p in files]
+          block = "\n".join([START, "## Drills", "", *lines, END])
+
+          readme = open("README.md", encoding="utf-8").read() if os.path.exists("README.md") else f"# {repo}\n"
+          if START in readme and END in readme:
+              readme = re.sub(re.escape(START) + r".*?" + re.escape(END), lambda _: block, readme, flags=re.S)
+          else:
+              # First run: drop any hand-written links to drill pages, then add the generated list.
+              kept = [l for l in readme.splitlines() if not re.search(r"\]\(https://\S*\.github\.io/\S*\.html\)", l)]
+              readme = re.sub(r"\n{3,}", "\n\n", "\n".join(kept)).rstrip() + "\n\n" + block
+          open("README.md", "w", encoding="utf-8").write(readme.rstrip() + "\n")
+
+      - name: Commit README
+        run: |
+          if git diff --quiet README.md; then echo "README already up to date"; exit 0; fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898769+github-actions[bot]@users.noreply.github.com"
+          git add README.md
+          git commit -m "Update drill links in README"
+          git push
